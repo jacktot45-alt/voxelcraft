@@ -1094,7 +1094,7 @@ function updateMobs(dt){
     const dist3=Math.hypot(dx, (player.y+0.9)-(m.y+0.9), dz);
     if(dist3<1.4 && m.attackCd<=0){
       m.attackCd=1.0; hurtPlayer(3);
-      player.vx+=dx/distH*4; player.vz+=dz/distH*4;
+      kbX+=dx/distH*4; kbZ+=dz/distH*4;
     }
   }
 }
@@ -1135,7 +1135,7 @@ function hurtPlayer(dmg){
 function surfaceY(x,z){ for(let y=WH-1;y>0;y--){ if(isSolid(getBlock(x,y,z))) return y+1; } return 2; }
 function onDeath(){
   toast('You died! Respawning…');
-  player.health=20; player.vx=player.vy=player.vz=0;
+  player.health=20; player.vx=player.vy=player.vz=0; kbX=0; kbZ=0;
   player.x=0.5; player.z=0.5; player.y=surfaceY(0,0); player.peakY=player.y;
   updateHealth();
 }
@@ -1152,11 +1152,9 @@ function updatePlayer(dt){
   const wl=Math.hypot(wishX,wishZ);
   const speed=MOVE_SPEED;
   if(wl>0.01){ wishX=wishX/wl*speed; wishZ=wishZ/wl*speed; } else { wishX=0; wishZ=0; }
-  // apply with light smoothing of knockback
-  player.vx = wishX + player.vx*0.0; // direct control horizontally (knockback applied separately below via momentum)
-  player.vz = wishZ + player.vz*0.0;
-  // re-add residual knockback momentum
-  player.vx += kbX; player.vz += kbZ;
+  // horizontal velocity = direct input + a decaying knockback impulse (kept fully
+  // separate from input so it can't feed back and accelerate normal walking)
+  const velX = wishX + kbX, velZ = wishZ + kbZ;
   kbX*=0.85; kbZ*=0.85; if(Math.abs(kbX)<0.05)kbX=0; if(Math.abs(kbZ)<0.05)kbZ=0;
 
   if(jumpReq && player.onGround){ player.vy=8.6; player.onGround=false; }
@@ -1164,8 +1162,8 @@ function updatePlayer(dt){
   player.vy-=GRAVITY*dt;
 
   // integrate per axis
-  let nx=player.x+player.vx*dt; if(!playerCollides(nx,player.y,player.z)) player.x=nx; else player.vx=0;
-  let nz=player.z+player.vz*dt; if(!playerCollides(player.x,player.y,nz)) player.z=nz; else player.vz=0;
+  let nx=player.x+velX*dt; if(!playerCollides(nx,player.y,player.z)) player.x=nx; else kbX=0;
+  let nz=player.z+velZ*dt; if(!playerCollides(player.x,player.y,nz)) player.z=nz; else kbZ=0;
   const wasAir=!player.onGround;
   let ny=player.y+player.vy*dt; player.onGround=false;
   if(!playerCollides(player.x,ny,player.z)) player.y=ny;
@@ -1191,11 +1189,7 @@ function updatePlayer(dt){
   camera.position.set(player.x, player.y+EYE, player.z);
   camera.rotation.set(pitch, yaw, 0);
 }
-let kbX=0, kbZ=0;
-// route player.vx knockback additions into kb (used by mob attacks)
-const _origHurtVel = ()=>{};
-// override: mob attack sets player.vx/vz; capture into kb at start of frame
-function captureKnockback(){ kbX+=player.vx; kbZ+=player.vz; player.vx=0; player.vz=0; }
+let kbX=0, kbZ=0;   // decaying knockback impulse from mob hits (separate from input)
 
 /* ============================================================
    DAY / NIGHT
@@ -1461,7 +1455,6 @@ function loop(now){
   clock+=dt;
 
   if(gameStarted){
-    captureKnockback();
     pollKeys();
     updateDayNight(dt);
     updatePlayer(dt);
