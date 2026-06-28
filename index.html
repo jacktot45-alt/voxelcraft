@@ -73,6 +73,13 @@
   #furnaceProg > div { height:100%; width:0%; background:#ffb300; }
   .fuelicon { font-size:20px; }
 
+  /* Settings */
+  .setrow { display:flex; align-items:center; justify-content:space-between; gap:10px; margin:12px 0; flex-wrap:wrap; }
+  .setlabel { font-size:14px; }
+  .segbtns { display:flex; gap:4px; }
+  .segbtns button { padding:7px 13px; border:1px solid #1c1c24; background:#3a3a45; color:#fff; border-radius:6px; cursor:pointer; font-size:13px; }
+  .segbtns button.on { background:#4caf50; border-color:#3a8f3e; font-weight:700; }
+
   /* Start screen */
   #start { position:fixed; inset:0; z-index:100; background:linear-gradient(#1a2a4a,#0a0f1f); display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center; padding:20px; }
   #start h1 { font-size:42px; letter-spacing:2px; margin-bottom:6px; text-shadow:0 3px 0 #000; }
@@ -117,6 +124,7 @@
 
 <div id="topbtns">
   <button id="craftBtn">🛠 Craft</button>
+  <button id="settingsBtn">⚙</button>
   <button id="touchToggle">📱</button>
   <button id="menuBtn">≡</button>
 </div>
@@ -180,8 +188,19 @@
     <h2>Menu</h2>
     <p style="font-size:13px;opacity:.8;margin:10px 0;">Survive: chop wood → tools → mine → smelt → upgrade. Watch out for fall damage and mobs in the dark!</p>
     <button id="resumeBtn" style="padding:10px 20px;border:none;border-radius:8px;background:#4caf50;color:#fff;font-weight:700;cursor:pointer;margin:6px;">Resume</button>
+    <button id="menuSettingsBtn" style="padding:10px 20px;border:none;border-radius:8px;background:#6a5acd;color:#fff;font-weight:700;cursor:pointer;margin:6px;">⚙ Settings</button>
     <button id="saveBtn" style="padding:10px 20px;border:none;border-radius:8px;background:#3a7bd5;color:#fff;font-weight:700;cursor:pointer;margin:6px;">Save Now</button>
     <button id="resetBtn" style="padding:10px 20px;border:none;border-radius:8px;background:#80323a;color:#fff;font-weight:700;cursor:pointer;margin:6px;">Reset World</button>
+  </div>
+</div>
+
+<!-- Settings modal -->
+<div class="modal" id="settingsModal">
+  <div class="panel" style="max-width:440px;">
+    <button class="closebtn" data-close="settingsModal">×</button>
+    <h2>Graphics &amp; Controls</h2>
+    <div id="settingsBody"></div>
+    <p style="font-size:12px;opacity:.7;margin-top:12px">Lower the render distance &amp; resolution for smoother play on phones. Move speed &amp; look sensitivity adjust how fast you walk and turn.</p>
   </div>
 </div>
 
@@ -190,11 +209,12 @@
   <h1>VOXELCRAFT</h1>
   <div class="sub">A pocket survival sandbox</div>
   <div class="controls">
-    <b>Desktop:</b> WASD move · Mouse look · Space jump · Left-click mine/attack · Right-click place/use · 1–9 or wheel select · E craft · F furnace (look at one)<br><br>
+    <b>Desktop:</b> <span id="moveKeys">WASD</span> move · Mouse look · Space jump · Left-click mine/attack · Right-click place/use · 1–9 or wheel select · E craft · F furnace (look at one)<br><br>
     <b>Touch:</b> Left stick move · drag right side to look · ⤴ jump · ⛏️ mine/attack (hold) · ▣ place/use · tap hotbar to select<br><br>
     <b>Goal:</b> Chop wood → craft tools → mine stone/iron → smelt iron → diamonds. Place torches to keep mobs away at night!
   </div>
   <button id="playBtn">▶ Play</button>
+  <button class="resetbtn" id="startSettings">⚙ Settings</button>
   <button class="resetbtn" id="startReset">Start a fresh world</button>
 </div>
 
@@ -204,20 +224,21 @@ import * as THREE from 'three';
 /* ============================================================
    CONSTANTS & BLOCK / ITEM DEFINITIONS
    ============================================================ */
-const CHUNK = 16;
-const WORLD_CHUNKS = 4;            // 4x4 chunks
-const WX = CHUNK * WORLD_CHUNKS;   // 64
-const WZ = CHUNK * WORLD_CHUNKS;   // 64
-const WH = 40;                     // world height
+const CHUNK = 16;                  // chunk width/depth in blocks
+const WH = 48;                     // world height (vertical)
+let RENDER_DIST = 5;               // chunk radius rendered (set by settings)
+const CHUNK_BUDGET = 3;            // chunks meshed per frame while streaming
 const SEED = 1337;
 const DAY_LENGTH = 180;            // seconds for a full day/night cycle
 const REACH = 5.0;
 const TORCH_RANGE = 7;             // light radius in blocks
 const SPAWN_LIGHT = 7;             // light below this allows mob spawns
-const MAX_MOBS = 7;
+const MAX_MOBS = 8;
 const GRAVITY = 26;
 const EYE = 1.62;
 const PW = 0.3;                    // player half-width
+let MOVE_SPEED = 3.8;              // blocks/sec walking (set by settings)
+let LOOK_SENS = 0.0022;            // mouse look sensitivity (set by settings)
 
 // Block ids
 const AIR=0, GRASS=1, DIRT=2, STONE=3, IRON_ORE=4, DIAMOND_ORE=5, COAL_ORE=6,
@@ -425,23 +446,32 @@ function val3(x,y,z){
   const y0=lerp(x00,x10,v), y1=lerp(x01,x11,v);
   return lerp(y0,y1,w);
 }
-const BASE_H = 12;
+const BASE_H = 20;
 function heightAt(x,z){
-  let h = BASE_H + valNoise(x/26,z/26)*13 + valNoise(x/9,z/9)*3.5;
+  // large rolling hills + smaller detail → varied, Minecraft-like terrain
+  let h = BASE_H + valNoise(x/48,z/48)*20 + valNoise(x/13,z/13)*5 + valNoise(x/5,z/5)*1.5;
   return Math.floor(h);
 }
+function clampH(h){ return Math.max(4, Math.min(WH-8, h)); }
 
-// World storage
-const world = new Uint8Array(WX*WH*WZ);
-const worldChanges = new Map(); // "x,y,z" -> id (player edits, for save)
-function idx(x,y,z){ return (y*WZ + z)*WX + x; }
-function inBounds(x,y,z){ return x>=0&&x<WX&&y>=0&&y<WH&&z>=0&&z<WZ; }
-function getBlock(x,y,z){ if(!inBounds(x,y,z)) return AIR; return world[idx(x,y,z)]; }
+/* ---- Infinite chunked world storage ---- */
+const chunks = new Map();   // "cx,cz" -> {cx,cz,data:Uint8Array,mesh,dirty}
+const edits = new Map();    // "cx,cz" -> Map("x,y,z"->id)  (player edits, persisted)
+function chunkKey(cx,cz){ return cx+','+cz; }
+function lidx(lx,y,lz){ return (y*CHUNK + lz)*CHUNK + lx; }
+function cdiv(v){ return Math.floor(v/CHUNK); }
+function recordEdit(x,y,z,id){
+  const ck=chunkKey(cdiv(x),cdiv(z));
+  let m=edits.get(ck); if(!m){ m=new Map(); edits.set(ck,m); }
+  m.set(x+','+y+','+z, id);
+}
 
-function generateWorld(){
-  world.fill(AIR);
-  for(let x=0;x<WX;x++) for(let z=0;z<WZ;z++){
-    const h=Math.max(2,Math.min(WH-6,heightAt(x,z)));
+function generateChunkData(cx,cz){
+  const data=new Uint8Array(CHUNK*CHUNK*WH);
+  const x0=cx*CHUNK, z0=cz*CHUNK;
+  for(let lx=0;lx<CHUNK;lx++) for(let lz=0;lz<CHUNK;lz++){
+    const x=x0+lx, z=z0+lz;
+    const h=clampH(heightAt(x,z));
     for(let y=0;y<=h;y++){
       let b;
       if(y===0) b=BEDROCK;
@@ -450,35 +480,55 @@ function generateWorld(){
       else {
         b=STONE;
         const r=hash3(x,y,z);
-        if(y<8 && r<0.012) b=DIAMOND_ORE;
+        if(y<10 && r<0.012) b=DIAMOND_ORE;
         else if(y<h-5 && r>0.97) b=IRON_ORE;
         else if(r>0.945 && r<0.962) b=COAL_ORE;
       }
-      world[idx(x,y,z)]=b;
+      data[lidx(lx,y,lz)]=b;
     }
-    // caves
-    for(let y=2;y<h-1;y++){
-      if(val3(x/9, y/7, z/9) > 0.79){ world[idx(x,y,z)]=AIR; }
+    // caves (top grass at y=h is never carved)
+    for(let y=2;y<h-1;y++){ if(val3(x/9,y/7,z/9) > 0.80) data[lidx(lx,y,lz)]=AIR; }
+  }
+  // trees — consider origins in a 2-block margin so trees straddle chunk borders seamlessly
+  for(let tx=x0-2; tx<x0+CHUNK+2; tx++) for(let tz=z0-2; tz<z0+CHUNK+2; tz++){
+    if(hash2(tx*13+1, tz*7+5) >= 0.018) continue;
+    const sh=clampH(heightAt(tx,tz));
+    const th=4 + Math.floor(hash2(tx,tz)*3);
+    if(sh+th+3 >= WH) continue;
+    const setIn=(wx,wy,wz,id,leaf)=>{
+      if(wx<x0||wx>=x0+CHUNK||wz<z0||wz>=z0+CHUNK||wy<0||wy>=WH) return;
+      const li=lidx(wx-x0,wy,wz-z0);
+      if(leaf && data[li]!==AIR) return;
+      data[li]=id;
+    };
+    for(let i=1;i<=th;i++) setIn(tx, sh+i, tz, LOG, false);
+    const top=sh+th;
+    for(let dy=-1;dy<=2;dy++) for(let dx=-2;dx<=2;dx++) for(let dz=-2;dz<=2;dz++){
+      const dd=Math.abs(dx)+Math.abs(dz)+Math.abs(dy);
+      if(dd<=3 && hash3(tx+dx, top+dy, tz+dz) > 0.18) setIn(tx+dx, top+dy, tz+dz, LEAVES, true);
     }
   }
-  // trees
-  for(let x=2;x<WX-2;x++) for(let z=2;z<WZ-2;z++){
-    if(hash2(x*13+1,z*7+5) < 0.018){
-      // find surface
-      let sy=-1; for(let y=WH-1;y>0;y--){ if(getBlock(x,y,z)===GRASS){ sy=y; break; } }
-      if(sy<0) continue;
-      const th = 4 + Math.floor(hash2(x,z)*3);
-      if(sy+th+2 >= WH) continue;
-      for(let i=1;i<=th;i++) world[idx(x,sy+i,z)]=LOG;
-      const top=sy+th;
-      for(let dy=-1;dy<=2;dy++) for(let dx=-2;dx<=2;dx++) for(let dz=-2;dz<=2;dz++){
-        const lx=x+dx, ly=top+dy, lz=z+dz;
-        if(!inBounds(lx,ly,lz)) continue;
-        const d=Math.abs(dx)+Math.abs(dz)+Math.abs(dy);
-        if(d<=3 && getBlock(lx,ly,lz)===AIR && hash3(lx,ly,lz)>0.18) world[idx(lx,ly,lz)]=LEAVES;
-      }
-    }
-  }
+  // apply persisted player edits for this chunk
+  const m=edits.get(chunkKey(cx,cz));
+  if(m) for(const [k,id] of m){ const p=k.split(','); const ex=+p[0],ey=+p[1],ez=+p[2]; if(ey>=0&&ey<WH) data[lidx(ex-x0,ey,ez-z0)]=id; }
+  return data;
+}
+
+let _lcx=null,_lcz=null,_lch=null; // micro-cache for getBlock inner loops
+function getOrGenChunk(cx,cz){
+  const key=chunkKey(cx,cz);
+  let ch=chunks.get(key);
+  if(!ch){ ch={cx,cz,data:generateChunkData(cx,cz),mesh:null,dirty:false}; chunks.set(key,ch); }
+  return ch;
+}
+function getBlock(x,y,z){
+  if(y<0) return BEDROCK;
+  if(y>=WH) return AIR;
+  const cx=cdiv(x), cz=cdiv(z);
+  let ch;
+  if(cx===_lcx && cz===_lcz) ch=_lch;
+  else { ch=getOrGenChunk(cx,cz); _lcx=cx; _lcz=cz; _lch=ch; }
+  return ch.data[lidx(x-cx*CHUNK, y, z-cz*CHUNK)];
 }
 
 /* ============================================================
@@ -507,10 +557,10 @@ scene.add(sun);
 
 const chunkMat = new THREE.MeshLambertMaterial({map:atlasTex, vertexColors:true});
 
-// Chunk meshes
-const chunkMeshes = []; // index cx*WORLD_CHUNKS+cz
-const dirtyChunks = new Set();
-for(let i=0;i<WORLD_CHUNKS*WORLD_CHUNKS;i++) chunkMeshes.push(null);
+// Active chunk meshes + dirty queue
+const meshedChunks = new Set();   // keys of chunks with a live mesh
+const dirtyQueue = new Set();     // keys needing a rebuild (edits)
+let evictTick = 0;
 
 // face definitions: [normal, [4 corner offsets], faceName]
 const FACES = [
@@ -524,16 +574,17 @@ const FACES = [
 const PAD = 0.5/(NTILES*TPX);
 
 function buildChunk(cx,cz){
+  const ch=getOrGenChunk(cx,cz);
+  const data=ch.data;
   const pos=[], nor=[], col=[], uv=[], idxArr=[]; let vi=0;
   const x0=cx*CHUNK, z0=cz*CHUNK;
   for(let lx=0;lx<CHUNK;lx++) for(let lz=0;lz<CHUNK;lz++) for(let y=0;y<WH;y++){
-    const x=x0+lx, z=z0+lz;
-    const id=getBlock(x,y,z);
+    const id=data[lidx(lx,y,lz)];
     if(id===AIR || id===TORCH) continue;
+    const x=x0+lx, z=z0+lz;
     for(const F of FACES){
       const nb=getBlock(x+F.n[0], y+F.n[1], z+F.n[2]);
       if(isOpaque(nb)) continue;
-      const faceName = F.f==='top'? (F.n[1]>0?'top':'bottom') : F.f;
       const tileIx = blockTile(id, F.n[1]>0?'top':F.n[1]<0?'bottom':'side');
       const u0=tileIx/NTILES+PAD, u1=(tileIx+1)/NTILES-PAD, v0=PAD, v1=1-PAD;
       const uvs=[[u0,v0],[u0,v1],[u1,v1],[u1,v0]];
@@ -546,32 +597,63 @@ function buildChunk(cx,cz){
       idxArr.push(vi,vi+1,vi+2, vi,vi+2,vi+3); vi+=4;
     }
   }
-  const ci=cx*WORLD_CHUNKS+cz;
-  let mesh=chunkMeshes[ci];
-  if(mesh){ mesh.geometry.dispose(); }
-  else { mesh=new THREE.Mesh(new THREE.BufferGeometry(), chunkMat); scene.add(mesh); chunkMeshes[ci]=mesh; }
+  if(!ch.mesh){ ch.mesh=new THREE.Mesh(new THREE.BufferGeometry(), chunkMat); scene.add(ch.mesh); }
+  else ch.mesh.geometry.dispose();
   const g=new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos,3));
   g.setAttribute('normal', new THREE.Float32BufferAttribute(nor,3));
   g.setAttribute('color', new THREE.Float32BufferAttribute(col,3));
   g.setAttribute('uv', new THREE.Float32BufferAttribute(uv,2));
   g.setIndex(idxArr);
-  mesh.geometry = g;
+  ch.mesh.geometry = g;
+  ch.dirty=false;
+  meshedChunks.add(chunkKey(cx,cz));
 }
-function buildAllChunks(){ for(let cx=0;cx<WORLD_CHUNKS;cx++) for(let cz=0;cz<WORLD_CHUNKS;cz++) buildChunk(cx,cz); }
-function markChunkDirty(x,z){
-  const cx=Math.floor(x/CHUNK), cz=Math.floor(z/CHUNK);
-  if(cx>=0&&cx<WORLD_CHUNKS&&cz>=0&&cz<WORLD_CHUNKS) dirtyChunks.add(cx*WORLD_CHUNKS+cz);
-  const lx=x-cx*CHUNK, lz=z-cz*CHUNK;
-  if(lx===0&&cx>0) dirtyChunks.add((cx-1)*WORLD_CHUNKS+cz);
-  if(lx===CHUNK-1&&cx<WORLD_CHUNKS-1) dirtyChunks.add((cx+1)*WORLD_CHUNKS+cz);
-  if(lz===0&&cz>0) dirtyChunks.add(cx*WORLD_CHUNKS+(cz-1));
-  if(lz===CHUNK-1&&cz<WORLD_CHUNKS-1) dirtyChunks.add(cx*WORLD_CHUNKS+(cz+1));
+function unmeshChunk(ch){
+  if(ch.mesh){ scene.remove(ch.mesh); ch.mesh.geometry.dispose(); ch.mesh=null; }
+  meshedChunks.delete(chunkKey(ch.cx,ch.cz));
 }
-function flushDirty(){
-  if(dirtyChunks.size===0) return;
-  for(const ci of dirtyChunks){ buildChunk(Math.floor(ci/WORLD_CHUNKS), ci%WORLD_CHUNKS); }
-  dirtyChunks.clear();
+function markDirty(x,z){
+  const cx=cdiv(x), cz=cdiv(z), lx=x-cx*CHUNK, lz=z-cz*CHUNK;
+  dirtyQueue.add(chunkKey(cx,cz));
+  if(lx===0) dirtyQueue.add(chunkKey(cx-1,cz));
+  if(lx===CHUNK-1) dirtyQueue.add(chunkKey(cx+1,cz));
+  if(lz===0) dirtyQueue.add(chunkKey(cx,cz-1));
+  if(lz===CHUNK-1) dirtyQueue.add(chunkKey(cx,cz+1));
+}
+function prebuild(radius){
+  const pcx=cdiv(player.x), pcz=cdiv(player.z);
+  for(let dz=-radius;dz<=radius;dz++) for(let dx=-radius;dx<=radius;dx++) buildChunk(pcx+dx, pcz+dz);
+}
+// Stream chunks around the player: rebuild edited chunks, load nearby, unload far.
+function manageChunks(){
+  const pcx=cdiv(player.x), pcz=cdiv(player.z);
+  // 1) rebuild edited (already-loaded) chunks promptly
+  for(const key of dirtyQueue){ const ch=chunks.get(key); if(ch && ch.mesh) buildChunk(ch.cx, ch.cz); }
+  dirtyQueue.clear();
+  // 2) load new chunks within range, nearest first, limited per frame
+  let budget=CHUNK_BUDGET;
+  outer:
+  for(let d=0; d<=RENDER_DIST; d++){
+    for(let dz=-d; dz<=d; dz++) for(let dx=-d; dx<=d; dx++){
+      if(Math.max(Math.abs(dx),Math.abs(dz))!==d) continue; // current ring only
+      const cx=pcx+dx, cz=pcz+dz;
+      const ch=chunks.get(chunkKey(cx,cz));
+      if(!ch || !ch.mesh){ buildChunk(cx,cz); if(--budget<=0) break outer; }
+    }
+  }
+  // 3) unload meshes outside view radius
+  for(const key of [...meshedChunks]){
+    const ch=chunks.get(key); if(!ch) { meshedChunks.delete(key); continue; }
+    if(Math.max(Math.abs(ch.cx-pcx),Math.abs(ch.cz-pcz)) > RENDER_DIST+1) unmeshChunk(ch);
+  }
+  // 4) evict distant chunk data (throttled) — regenerable from noise + edits
+  if(++evictTick>=45){
+    evictTick=0; _lcx=null;
+    for(const [key,ch] of chunks){
+      if(!ch.mesh && Math.max(Math.abs(ch.cx-pcx),Math.abs(ch.cz-pcz)) > RENDER_DIST+4) chunks.delete(key);
+    }
+  }
 }
 
 /* ---- Torches & furnaces visuals/data ---- */
@@ -616,16 +698,19 @@ function newFurnace(){ return {input:null,fuel:null,output:null,progress:0,fuelL
 
 /* ---- setBlock with side-effects & change recording ---- */
 function setBlock(x,y,z,id,record=true){
-  if(!inBounds(x,y,z)) return;
-  const old=world[idx(x,y,z)];
+  if(y<0||y>=WH) return;
+  const old=getBlock(x,y,z);
   if(old===id) return;
   if(old===TORCH) removeTorchVisual(x,y,z);
   if(old===FURNACE){ const k=key3(x,y,z); if(furnaceData.has(k)){ dropFurnace(furnaceData.get(k)); furnaceData.delete(k); } }
-  world[idx(x,y,z)]=id;
-  if(record) worldChanges.set(key3(x,y,z), id);
+  const cx=cdiv(x), cz=cdiv(z);
+  const ch=getOrGenChunk(cx,cz);
+  ch.data[lidx(x-cx*CHUNK, y, z-cz*CHUNK)]=id;
+  _lcx=null; // invalidate getBlock cache
+  if(record) recordEdit(x,y,z,id);
   if(id===TORCH) addTorchVisual(x,y,z);
   if(id===FURNACE){ const k=key3(x,y,z); if(!furnaceData.has(k)) furnaceData.set(k,newFurnace()); }
-  markChunkDirty(x,z);
+  markDirty(x,z);
 }
 function dropFurnace(f){
   for(const s of [f.input,f.fuel,f.output]) if(s) addItem(s.item, s.count);
@@ -640,7 +725,7 @@ highlight.visible=false; scene.add(highlight);
 /* ============================================================
    PLAYER STATE & INVENTORY
    ============================================================ */
-const player = { x:WX/2, y:WH, z:WZ/2, vx:0, vy:0, vz:0, onGround:false, peakY:WH, health:20, lastDamage:-99, attackCd:0 };
+const player = { x:0.5, y:WH, z:0.5, vx:0, vy:0, vz:0, onGround:false, peakY:WH, health:20, lastDamage:-99, attackCd:0 };
 let yaw=0, pitch=0;
 
 const INV_SIZE=27;
@@ -822,7 +907,7 @@ function useAction(){
   // place block
   if(it && it.block!==undefined){
     const nx=hit.x+hit.face[0], ny=hit.y+hit.face[1], nz=hit.z+hit.face[2];
-    if(!inBounds(nx,ny,nz)) return;
+    if(ny<0||ny>=WH) return;
     if(getBlock(nx,ny,nz)!==AIR) return;
     if(it.block!==TORCH && intersectsPlayer(nx,ny,nz)) return; // don't trap self in solids
     setBlock(nx,ny,nz, it.block);
@@ -953,7 +1038,6 @@ function killMob(m){ scene.remove(m.mesh); const i=mobs.indexOf(m); if(i>=0) mob
 
 function mobCollides(x,y,z){
   const w=0.3,h=1.6;
-  if(x-w<0||x+w>WX||z-w<0||z+w>WZ) return true;
   for(let bx=Math.floor(x-w);bx<=Math.floor(x+w);bx++)
    for(let by=Math.floor(y);by<=Math.floor(y+h);by++)
     for(let bz=Math.floor(z-w);bz<=Math.floor(z+w);bz++)
@@ -970,7 +1054,6 @@ function updateMobs(dt){
       for(let tries=0;tries<6;tries++){
         const ang=Math.random()*Math.PI*2, dist=10+Math.random()*14;
         const sx=Math.floor(player.x+Math.cos(ang)*dist), sz=Math.floor(player.z+Math.sin(ang)*dist);
-        if(sx<1||sx>=WX-1||sz<1||sz>=WZ-1) continue;
         let gy=-1; for(let y=WH-2;y>1;y--){ if(isSolid(getBlock(sx,y,sz))&&getBlock(sx,y+1,sz)===AIR&&getBlock(sx,y+2,sz)===AIR){ gy=y+1; break; } }
         if(gy<0) continue;
         if(lightAt(sx,gy,sz)>=SPAWN_LIGHT) continue;
@@ -1037,7 +1120,6 @@ function lightAt(x,y,z){
    PLAYER PHYSICS & DAMAGE
    ============================================================ */
 function playerCollides(x,y,z){
-  if(x-PW<0||x+PW>WX||z-PW<0||z+PW>WZ) return true;
   for(let bx=Math.floor(x-PW);bx<=Math.floor(x+PW);bx++)
    for(let by=Math.floor(y);by<=Math.floor(y+1.79);by++)
     for(let bz=Math.floor(z-PW);bz<=Math.floor(z+PW);bz++)
@@ -1050,16 +1132,14 @@ function hurtPlayer(dmg){
   updateHealth();
   if(player.health<=0) onDeath();
 }
+function surfaceY(x,z){ for(let y=WH-1;y>0;y--){ if(isSolid(getBlock(x,y,z))) return y+1; } return 2; }
 function onDeath(){
   toast('You died! Respawning…');
   player.health=20; player.vx=player.vy=player.vz=0;
-  // respawn at surface center
-  let sy=WH-1; for(let y=WH-1;y>0;y--){ if(isSolid(getBlock(Math.floor(WX/2),y,Math.floor(WZ/2)))){ sy=y+1; break; } }
-  player.x=WX/2+0.5; player.z=WZ/2+0.5; player.y=sy; player.peakY=sy;
+  player.x=0.5; player.z=0.5; player.y=surfaceY(0,0); player.peakY=player.y;
   updateHealth();
 }
 
-const keys={};
 let moveF=0, moveR=0, jumpReq=false;
 function updatePlayer(dt){
   if(gamePaused) return;
@@ -1070,7 +1150,7 @@ function updatePlayer(dt){
   let wishX=f.x*moveF + r.x*moveR;
   let wishZ=f.z*moveF + r.z*moveR;
   const wl=Math.hypot(wishX,wishZ);
-  const speed=4.5;
+  const speed=MOVE_SPEED;
   if(wl>0.01){ wishX=wishX/wl*speed; wishZ=wishZ/wl*speed; } else { wishX=0; wishZ=0; }
   // apply with light smoothing of knockback
   player.vx = wishX + player.vx*0.0; // direct control horizontally (knockback applied separately below via momentum)
@@ -1146,7 +1226,7 @@ canvas.addEventListener('click', ()=>{ if(gameStarted && !anyModalOpen() && !isT
 document.addEventListener('pointerlockchange', ()=>{ pointerLocked=(document.pointerLockElement===canvas); });
 document.addEventListener('mousemove', e=>{
   if(!pointerLocked) return;
-  const s=0.0022;
+  const s=LOOK_SENS;
   yaw -= e.movementX*s; pitch -= e.movementY*s;
   pitch=Math.max(-Math.PI/2+0.01, Math.min(Math.PI/2-0.01, pitch));
 });
@@ -1160,23 +1240,41 @@ window.addEventListener('mouseup', e=>{ if(e.button===0) mining=false; });
 canvas.addEventListener('contextmenu', e=>e.preventDefault());
 window.addEventListener('wheel', e=>{ if(!gameStarted||anyModalOpen()) return; hotbarSel=(hotbarSel+(e.deltaY>0?1:-1)+9)%9; refreshHotbar(); });
 
+// Use physical key positions (e.code) so movement works on QWERTY *and* AZERTY:
+// the forward key (KeyW slot) is 'W' on QWERTY and 'Z' on AZERTY, etc.
+const codeDown={};
 document.addEventListener('keydown', e=>{
+  codeDown[e.code]=true;
   if(e.repeat) return;
-  const k=e.key.toLowerCase();
-  keys[k]=true;
-  if(k>='1'&&k<='9'){ hotbarSel=parseInt(k)-1; refreshHotbar(); }
-  if(k==='e'){ e.preventDefault(); toggleCraft(); }
-  if(k==='f'){ const hit=raycastVoxel(REACH); if(hit&&getBlock(hit.x,hit.y,hit.z)===FURNACE) openFurnace(hit.x,hit.y,hit.z); }
-  if(k==='escape'){ closeAllModals(); }
+  if(e.code==='Space') e.preventDefault();
+  const dm=/^Digit([1-9])$/.exec(e.code);
+  if(dm){ hotbarSel=parseInt(dm[1])-1; refreshHotbar(); }
+  if(e.code==='KeyE'){ e.preventDefault(); toggleCraft(); }
+  if(e.code==='KeyF'){ const hit=raycastVoxel(REACH); if(hit&&getBlock(hit.x,hit.y,hit.z)===FURNACE) openFurnace(hit.x,hit.y,hit.z); }
+  if(e.code==='Escape'||e.key==='Escape'){ closeAllModals(); }
 });
-document.addEventListener('keyup', e=>{ keys[e.key.toLowerCase()]=false; });
+document.addEventListener('keyup', e=>{ codeDown[e.code]=false; });
 
 function pollKeys(){
-  moveF=(keys['w']?1:0)-(keys['s']?1:0);
-  moveR=(keys['d']?1:0)-(keys['a']?1:0);
+  moveF=((codeDown['KeyW']||codeDown['ArrowUp'])?1:0)-((codeDown['KeyS']||codeDown['ArrowDown'])?1:0);
+  moveR=((codeDown['KeyD']||codeDown['ArrowRight'])?1:0)-((codeDown['KeyA']||codeDown['ArrowLeft'])?1:0);
   if(touchMoveActive){ moveF=touchF; moveR=touchR; }
-  if(keys[' ']||keys['spacebar']) jumpReq=true;
+  if(codeDown['Space']) jumpReq=true;
 }
+
+// Detect keyboard layout to label the controls hint (ZQSD vs WASD).
+let kbLayout='QWERTY';
+async function detectLayout(){
+  try{
+    if(navigator.keyboard && navigator.keyboard.getLayoutMap){
+      const m=await navigator.keyboard.getLayoutMap();
+      const q=(m.get('KeyQ')||'').toLowerCase(), w=(m.get('KeyW')||'').toLowerCase();
+      if(q==='a' || w==='z') kbLayout='AZERTY';
+    }
+  }catch(e){}
+  const el=document.getElementById('moveKeys'); if(el) el.textContent = kbLayout==='AZERTY'?'ZQSD':'WASD';
+}
+detectLayout();
 
 /* ============================================================
    INPUT — TOUCH
@@ -1272,9 +1370,9 @@ document.getElementById('resetBtn').addEventListener('click', ()=>{ localStorage
    ============================================================ */
 function saveGame(){
   try{
-    const changes=[]; for(const [k,v] of worldChanges) changes.push([k,v]);
+    const changes=[]; for(const m of edits.values()) for(const [k,v] of m) changes.push([k,v]);
     const furn=[]; for(const [k,f] of furnaceData) furn.push([k,f]);
-    const data={ v:1, changes, furn,
+    const data={ v:2, changes, furn,
       inv:inventory, sel:hotbarSel, hp:player.health, t:timeOfDay,
       px:player.x, py:player.y, pz:player.z, yaw, pitch };
     localStorage.setItem('voxelcraft_save', JSON.stringify(data));
@@ -1285,9 +1383,9 @@ function loadGame(){
   if(!raw) return false;
   try{
     const d=JSON.parse(raw);
-    for(const [k,v] of d.changes){
+    for(const [k,v] of (d.changes||[])){
       const [x,y,z]=k.split(',').map(Number);
-      world[idx(x,y,z)]=v; worldChanges.set(k,v);
+      recordEdit(x,y,z,v);          // applied to chunk data on generation
       if(v===TORCH) addTorchVisual(x,y,z);
       if(v===FURNACE) furnaceData.set(k, newFurnace());
     }
@@ -1307,9 +1405,46 @@ function defaultInventory(){
   addItem('log', 3);
 }
 function spawnPlayer(){
-  let sy=WH-1; for(let y=WH-1;y>0;y--){ if(isSolid(getBlock(Math.floor(WX/2),y,Math.floor(WZ/2)))){ sy=y+1; break; } }
-  player.x=WX/2+0.5; player.z=WZ/2+0.5; player.y=sy; player.peakY=sy;
+  player.x=0.5; player.z=0.5; player.y=surfaceY(0,0); player.peakY=player.y;
 }
+
+/* ============================================================
+   GRAPHICS / CONTROL SETTINGS
+   ============================================================ */
+const SETTING_DEFS = {
+  renderDist:{ label:'Render distance', opts:[['Low',3],['Medium',5],['High',7]], apply(v){ RENDER_DIST=v; applyView(); } },
+  resScale:  { label:'Resolution',      opts:[['Low',0.6],['Medium',0.85],['High',1.0]], apply(){ applyRes(); } },
+  moveSpeed: { label:'Move speed',       opts:[['Slow',2.8],['Normal',3.8],['Fast',5.2]], apply(v){ MOVE_SPEED=v; } },
+  look:      { label:'Look sensitivity', opts:[['Low',0.0014],['Medium',0.0022],['High',0.0034]], apply(v){ LOOK_SENS=v; } },
+};
+const settings = { renderDist:5, resScale:0.85, moveSpeed:3.8, look:0.0022 };
+function loadSettings(){ try{ Object.assign(settings, JSON.parse(localStorage.getItem('voxelcraft_settings')||'{}')); }catch(e){} }
+function saveSettings(){ try{ localStorage.setItem('voxelcraft_settings', JSON.stringify(settings)); }catch(e){} }
+function applyView(){ const view=RENDER_DIST*CHUNK; scene.fog.near=view*0.5; scene.fog.far=view*0.92; camera.far=view+48; camera.updateProjectionMatrix(); }
+function applyRes(){ renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,2)*settings.resScale); renderer.setSize(window.innerWidth, window.innerHeight); }
+function applyAllSettings(){ RENDER_DIST=settings.renderDist; MOVE_SPEED=settings.moveSpeed; LOOK_SENS=settings.look; applyView(); applyRes(); }
+function buildSettingsUI(){
+  const body=document.getElementById('settingsBody'); body.innerHTML='';
+  for(const key of Object.keys(SETTING_DEFS)){
+    const def=SETTING_DEFS[key];
+    const row=document.createElement('div'); row.className='setrow';
+    const lab=document.createElement('div'); lab.className='setlabel'; lab.textContent=def.label; row.appendChild(lab);
+    const seg=document.createElement('div'); seg.className='segbtns';
+    for(const [name,val] of def.opts){
+      const b=document.createElement('button'); b.textContent=name;
+      if(settings[key]===val) b.classList.add('on');
+      b.onclick=()=>{ settings[key]=val; def.apply(val); saveSettings(); buildSettingsUI(); };
+      seg.appendChild(b);
+    }
+    row.appendChild(seg); body.appendChild(row);
+  }
+}
+function openSettings(){ closeAllModals(); buildSettingsUI(); openModal('settingsModal'); }
+loadSettings();
+applyRes();
+document.getElementById('settingsBtn').addEventListener('click', openSettings);
+document.getElementById('startSettings').addEventListener('click', openSettings);
+document.getElementById('menuSettingsBtn').addEventListener('click', openSettings);
 
 /* ============================================================
    MAIN LOOP
@@ -1333,7 +1468,7 @@ function loop(now){
     updateMobs(dt);
     doMineTick(dt);
     tickFurnaces(dt);
-    flushDirty();
+    manageChunks(dt);
     // highlight target
     const hit=raycastVoxel(REACH);
     if(hit && !gamePaused){ highlight.visible=true; highlight.position.set(hit.x+0.5,hit.y+0.5,hit.z+0.5); }
@@ -1361,11 +1496,11 @@ window.addEventListener('resize', ()=>{
    BOOT
    ============================================================ */
 function startGame(fresh){
-  generateWorld();
   let loaded=false;
   if(!fresh) loaded=loadGame();
   if(!loaded){ spawnPlayer(); defaultInventory(); }
-  buildAllChunks();
+  applyAllSettings();
+  prebuild(2);                 // immediate ground around the player; rest streams in
   refreshHotbar(); updateHealth();
   gameStarted=true;
   document.getElementById('start').style.display='none';
