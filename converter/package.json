@@ -1,0 +1,13 @@
+{
+  "name": "anything-to-anything-converter",
+  "version": "1.0.0",
+  "description": "Privacy-first, 100% client-side file & data converter. Images, documents, audio, video, 3D models, data, colors and units — your files never leave your device.",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "start": "python3 -m http.server 8080",
+    "serve": "npx --yes serve -l 8080 ."
+  },
+  "keywords": ["converter", "image", "audio", "video", "3d", "gltf", "stl", "pdf", "json", "csv", "yaml", "client-side", "privacy"],
+  "license": "MIT"
+}
